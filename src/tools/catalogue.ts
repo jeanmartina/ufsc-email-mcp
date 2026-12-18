@@ -28,6 +28,7 @@
  * set. Neither carries `readOnlyHint: true`; the other four do.
  */
 export const READ_TOOLS = [
+  'diagnose_imap_connection',
   'get_attachments',
   'get_message',
   'get_server_info',
@@ -40,12 +41,14 @@ export const READ_TOOLS = [
 
 /** Registered only when `IMAP_READ_ONLY` is turned off. */
 export const WRITE_TOOLS = [
+  'batch_mailbox_operations',
   'delete_messages',
   'manage_mailbox',
   'mark_messages_read',
   'move_messages',
   'save_draft',
   'set_message_flags',
+  'update_draft',
 ] as const;
 
 /** Every tool, read-only mode aside. */

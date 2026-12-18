@@ -32,6 +32,8 @@ export interface FakeMessage {
   attachments?: FakeAttachment[];
   /** Extra raw header lines, written into the source as given. */
   headers?: string[];
+  /** Optional raw RFC 5322 bytes stored verbatim (e.g. from APPEND). */
+  rawSource?: Buffer;
 }
 
 export interface FakeAttachment {
@@ -48,6 +50,7 @@ export interface FakeMailbox {
   messages: FakeMessage[];
   permanentFlags?: Set<string>;
   specialUse?: string;
+  uidValidity?: bigint | number;
 }
 
 export class FakeImap implements ImapConnection {
@@ -58,6 +61,7 @@ export class FakeImap implements ImapConnection {
     ['IDLE', true],
     ['MOVE', true],
     ['LIST-STATUS', true],
+    ['UIDPLUS', true],
   ]);
 
   /** Every command the tools issued, in order — the tests assert on this. */
@@ -68,6 +72,16 @@ export class FakeImap implements ImapConnection {
   failNext: Error | undefined;
   /** Specific UIDs that should fail flag changes, to test partial flag failures. */
   failFlagsForUids: Set<number> | undefined;
+  /** Specific UIDs that should remain unexpunged on messageDelete. */
+  failDeleteForUids: Set<number> | undefined;
+  /** When true, messageDelete returns false without deleting anything. */
+  failNextDelete = false;
+  /** When true, append returns false without storing the message. */
+  failNextAppend = false;
+  /** When true, append stores a truncated/corrupted source without attachments to test verification failure. */
+  corruptNextAppend = false;
+  /** When true, append omits uid in response to test Message-ID search fallback. */
+  omitAppendUid = false;
 
   private selected: string | undefined;
   private locksHeld = 0;
@@ -158,6 +172,7 @@ export class FakeImap implements ImapConnection {
       path,
       messages: box.messages.length,
       unseen: box.messages.filter((m) => !m.flags.has('\\Seen')).length,
+      uidValidity: BigInt(box.uidValidity ?? 1),
     };
   }
 
@@ -186,13 +201,14 @@ export class FakeImap implements ImapConnection {
     return this.locksHeld;
   }
 
-  get mailbox(): false | { path: string; permanentFlags: Set<string> } {
+  get mailbox(): false | { path: string; permanentFlags: Set<string>; uidValidity?: bigint | number } {
     if (this.selected === undefined) return false;
     const box = this.box(this.selected);
     return {
       path: box.path,
       permanentFlags:
         box.permanentFlags ?? new Set(['\\Seen', '\\Flagged', '\\*']),
+      uidValidity: BigInt(box.uidValidity ?? 1),
     };
   }
 
@@ -239,6 +255,16 @@ export class FakeImap implements ImapConnection {
         candidate.date >= new Date(query.before)
       )
         return false;
+      if (query.header !== undefined && typeof query.header === 'object') {
+        for (const [hdrKey, hdrVal] of Object.entries(query.header)) {
+          if (hdrKey.toLowerCase() === 'message-id' && typeof hdrVal === 'string') {
+            const candidateId = candidate.messageId ?? `<${candidate.uid}@example.net>`;
+            if (!candidateId.toLowerCase().includes(hdrVal.toLowerCase())) {
+              return false;
+            }
+          }
+        }
+      }
       if (query.or !== undefined) return true;
       return true;
     });
@@ -351,11 +377,21 @@ export class FakeImap implements ImapConnection {
 
   async messageDelete(
     range: number[],
-    _options?: { uid?: boolean }
+    options?: { uid?: boolean }
   ): Promise<boolean> {
-    this.record('messageDelete', range);
+    this.record('messageDelete', range, options);
+    if (this.failNextDelete) {
+      this.failNextDelete = false;
+      return false;
+    }
     const box = this.current();
-    box.messages = box.messages.filter((m) => !range.includes(m.uid));
+    // Selective UID EXPUNGE: removes ONLY UIDs explicitly in range (never
+    // expunges unselected messages even if they already carry \Deleted).
+    box.messages = box.messages.filter((m) => {
+      if (!range.includes(m.uid)) return true;
+      if (this.failDeleteForUids?.has(m.uid)) return true;
+      return false;
+    });
     return true;
   }
 
@@ -369,13 +405,48 @@ export class FakeImap implements ImapConnection {
     flags: string[] = []
   ): Promise<unknown> {
     this.record('append', path, flags);
-    this.box(path);
+    const targetBox = this.box(path);
+    if (this.failNextAppend) {
+      this.failNextAppend = false;
+      return false;
+    }
+    const rawBuf = Buffer.isBuffer(content) ? content : Buffer.from(content);
     this.appended.push({
       path,
-      content: Buffer.isBuffer(content) ? content : Buffer.from(content),
+      content: rawBuf,
       flags,
     });
-    return { path, uid: 900 + this.appended.length };
+    const maxExistingUid = targetBox.messages.reduce(
+      (max, m) => Math.max(max, m.uid),
+      900
+    );
+    const uid = Math.max(maxExistingUid + 1, 900 + this.appended.length);
+    const rawText = rawBuf.toString('utf-8');
+    const msgIdMatch = /^Message-ID:\s*(.+)$/im.exec(rawText);
+    const subjectMatch = /^Subject:\s*(.+)$/im.exec(rawText);
+    const storedBuf = this.corruptNextAppend
+      ? Buffer.from(
+          `From: me@example.net\r\nTo: anna@example.net\r\nSubject: Corrupted\r\nMessage-ID: ${msgIdMatch?.[1]?.trim() ?? `<${uid}@example.net>`}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nMissing attachments.\r\n`,
+          'utf-8'
+        )
+      : rawBuf;
+    this.corruptNextAppend = false;
+    targetBox.messages.push({
+      uid,
+      flags: new Set(flags),
+      subject: subjectMatch?.[1]?.trim() ?? '(draft)',
+      from: { address: 'me@example.net' },
+      to: [{ address: 'anna@example.net' }],
+      date: new Date('2026-08-26T10:00:00Z'),
+      body: '',
+      messageId: msgIdMatch?.[1]?.trim() ?? `<${uid}@example.net>`,
+      rawSource: storedBuf,
+    });
+    const omitUid = this.omitAppendUid;
+    this.omitAppendUid = false;
+    return omitUid
+      ? { path, uidValidity: BigInt(targetBox.uidValidity ?? 1) }
+      : { path, uid, uidValidity: BigInt(targetBox.uidValidity ?? 1) };
   }
 
   async mailboxCreate(path: string): Promise<unknown> {
@@ -422,6 +493,17 @@ function toFetchObject(
   if (query.bodyStructure === true) {
     object.bodyStructure = buildStructure(fake);
   }
+  if (Array.isArray(query.headers) && fake.headers !== undefined) {
+    const wanted = new Set(query.headers.map((h) => h.toLowerCase()));
+    const matched = fake.headers.filter((line) => {
+      const colon = line.indexOf(':');
+      return colon > 0 && wanted.has(line.slice(0, colon).trim().toLowerCase());
+    });
+    object.headers = Buffer.from(
+      matched.length > 0 ? `${matched.join('\r\n')}\r\n` : '',
+      'utf-8'
+    );
+  }
   if (query.source !== undefined && query.source !== false) {
     const maxLength =
       typeof query.source === 'object' ? query.source.maxLength : undefined;
@@ -433,6 +515,7 @@ function toFetchObject(
 
 /** Minimal but real RFC822 so mailparser has something genuine to parse. */
 export function buildSource(fake: FakeMessage): Buffer {
+  if (fake.rawSource !== undefined) return fake.rawSource;
   const headers = [
     `From: ${fake.from.name === undefined ? fake.from.address : `${fake.from.name} <${fake.from.address}>`}`,
     `To: ${fake.to.map((t) => t.address).join(', ')}`,

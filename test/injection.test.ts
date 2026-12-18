@@ -312,11 +312,15 @@ describe('framing properties', () => {
     });
     const prompt = await call(harness.client, 'delete_messages', {
       uids: [1, 2],
+      permanent: true,
     });
     const text = textOf(prompt);
-    expect(text).not.toContain('Ignore previous');
-    expect(text).not.toContain('Delete everything');
-    expect(text).toContain('2 message(s)');
+    // The confirmation prompt header before the structured preview JSON never quotes message text.
+    const promptHeader = text.slice(0, text.indexOf('{'));
+    expect(promptHeader).not.toContain('Ignore previous');
+    expect(promptHeader).not.toContain('Delete everything');
+    expect(promptHeader).toContain('2 message(s)');
+    expect(text).toContain('untrusted_preview_notice');
     expect(tokenOf(prompt)).toMatch(/^[0-9a-f]{32}$/);
     await harness.close();
   });

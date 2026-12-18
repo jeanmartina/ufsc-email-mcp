@@ -62,6 +62,7 @@ import {
   untrustedFields,
 } from '../output-schema.js';
 import {
+  MAX_LIMIT,
   dateParam,
   limitParam,
   offsetParam,
@@ -69,8 +70,11 @@ import {
   searchTextParam,
   uidParam,
 } from '../schema.js';
+import { getBuildInfo } from '../version.js';
+import { getDraftAttachmentLimits } from '../draft-attachments.js';
 
 import { audit } from '../audit.js';
+import { runImapDiagnostics } from '../diagnostics.js';
 import { READ_ONLY } from './annotations.js';
 import {
   DEFAULT_MAX_ARCHIVE_BYTES,
@@ -82,7 +86,7 @@ import {
   type Config,
 } from '../config.js';
 import { saveAttachment } from '../download.js';
-import { materializeTempFile } from '../temp-store.js';
+import { getRequestContext, materializeTempFile } from '../temp-store.js';
 import { readCapped } from '../stream.js';
 import { ToolInputError } from '../errors.js';
 import {
@@ -189,6 +193,144 @@ export function registerReadTools(
 ): void {
   const sessionCache = getArchiveCache(config);
   server.registerTool(
+    'diagnose_imap_connection',
+    {
+      title: 'Diagnose IMAP connectivity and health',
+      description:
+        'Runs a safe, read-only step-by-step health check of the IMAP MCP service: ' +
+        'configuration presence (without exposing secrets), DNS resolution (IPv4/IPv6), ' +
+        'TCP reachability, TLS handshake and certificate validity, IMAP authentication ' +
+        'and mailbox STATUS, plus live connection/backoff/circuit-breaker state. ' +
+        'Strictly respects authentication cooldowns to avoid account lockouts.',
+      inputSchema: z.object({
+        probe_network: z
+          .boolean()
+          .optional()
+          .describe(
+            'Whether to run live DNS/TCP/TLS probes against IMAP_HOST (default: true).'
+          ),
+        probe_imap: z
+          .boolean()
+          .optional()
+          .describe(
+            'Whether to verify IMAP login, NOOP, and STATUS on the default mailbox (default: true).'
+          ),
+      }),
+      annotations: READ_ONLY,
+      outputSchema: z.object({
+        status: z.enum(['healthy', 'degraded', 'unhealthy']),
+        checked_at: z.string(),
+        configuration: z.object({
+          ok: z.boolean(),
+          host: z.string().optional(),
+          port: z.number().int(),
+          tls: z.string(),
+          insecure_tls: z.boolean(),
+          user_configured: z.boolean(),
+          password_configured: z.boolean(),
+          default_mailbox: z.string(),
+          missing_keys: z.array(z.string()),
+        }),
+        connection_state: z.object({
+          connected: z.boolean(),
+          connecting: z.boolean(),
+          usable: z.boolean(),
+          auth_cooldown_active: z.boolean(),
+          auth_cooldown_last_attempt_at: z.string().optional(),
+          auth_cooldown_next_attempt_at: z.string().optional(),
+          connect_backoff_active: z.boolean(),
+          connect_backoff_failures: z.number().int(),
+          connect_backoff_last_attempt_at: z.string().optional(),
+          connect_backoff_next_attempt_at: z.string().optional(),
+          total_connects: z.number().int(),
+          total_reconnects: z.number().int(),
+          last_error_category: z.string().optional(),
+          last_error_code: z.string().optional(),
+          last_error_at: z.string().optional(),
+        }),
+        dns: z
+          .object({
+            ok: z.boolean(),
+            host: z.string(),
+            duration_ms: z.number(),
+            addresses: z.array(
+              z.object({
+                address: z.string(),
+                family: z.union([z.literal(4), z.literal(6)]),
+              })
+            ),
+            error_code: z.string().optional(),
+            error: z.string().optional(),
+          })
+          .optional(),
+        tcp: z
+          .object({
+            ok: z.boolean(),
+            probes: z.array(
+              z.object({
+                address: z.string(),
+                family: z.union([z.literal(4), z.literal(6)]),
+                port: z.number().int(),
+                ok: z.boolean(),
+                duration_ms: z.number(),
+                error_code: z.string().optional(),
+                error: z.string().optional(),
+              })
+            ),
+          })
+          .optional(),
+        tls: z
+          .object({
+            ok: z.boolean(),
+            mode: z.string(),
+            host: z.string(),
+            port: z.number().int(),
+            duration_ms: z.number(),
+            protocol: z.string().optional(),
+            cipher: z.string().optional(),
+            authorized: z.boolean().optional(),
+            authorization_error: z.string().optional(),
+            certificate: z
+              .object({
+                subject_cn: z.string().optional(),
+                issuer_cn: z.string().optional(),
+                valid_from: z.string().optional(),
+                valid_to: z.string().optional(),
+                days_remaining: z.number().int().optional(),
+              })
+              .optional(),
+            imap_greeting: z.string().optional(),
+            error_code: z.string().optional(),
+            error: z.string().optional(),
+          })
+          .optional(),
+        imap: z
+          .object({
+            ok: z.boolean(),
+            skipped: z.boolean().optional(),
+            duration_ms: z.number(),
+            mailbox: z.string(),
+            messages: z.number().int().optional(),
+            unseen: z.number().int().optional(),
+            uid_validity: z.string().optional(),
+            error_category: z.string().optional(),
+            error_code: z.string().optional(),
+            error: z.string().optional(),
+          })
+          .optional(),
+      }),
+    },
+    async ({ probe_network, probe_imap }) =>
+      run(async () => {
+        const report = await runImapDiagnostics(config, client, {
+          probeNetwork: probe_network,
+          probeImap: probe_imap,
+        });
+        return jsonResult(report);
+      })
+  );
+
+  server.registerTool(
     'get_server_info',
     {
       title: 'Server and account information',
@@ -205,6 +347,19 @@ export function registerReadTools(
       // name is the server's string, and on a shared mailbox a permanent flag
       // is a keyword a colleague chose.
       outputSchema: z.object({
+        server_version: z.string(),
+        build_commit: z.string(),
+        sdk_version: z.string(),
+        confirmation: z.object({
+          elicitation_enabled: z.boolean(),
+          effective_mode: z.enum([
+            'elicitation_with_token_fallback',
+            'two_step_token',
+          ]),
+          token_ttl_seconds: z.number().int(),
+          persistent_store: z.literal(true),
+          batch_operations_supported: z.boolean(),
+        }),
         host: z.string(),
         port: z.number().int(),
         tls: z.string(),
@@ -248,27 +403,85 @@ export function registerReadTools(
           max_entries: z.number().int(),
           max_compression_ratio: z.number().int(),
         }),
+        selective_permanent_delete: z.object({
+          available: z.boolean(),
+          requires_uidplus: z.literal(true),
+          uidplus_supported: z.boolean(),
+          default_permanent: z.literal(false),
+          trash_mailbox: z.string().optional(),
+          confirmation_required: z.literal(true),
+          confirmation_ttl_seconds: z.number().int(),
+          max_uids_per_call: z.number().int(),
+        }),
+        draft_attachments: z.object({
+          available: z.boolean(),
+          supported_sources: z.array(z.string()),
+          arbitrary_server_paths_allowed: z.literal(false),
+          arbitrary_external_urls_allowed: z.literal(false),
+          max_attachments: z.number().int(),
+          max_attachment_bytes: z.number().int(),
+          max_total_attachment_bytes: z.number().int(),
+          allowed_mime_types: z.array(z.string()),
+        }),
+        draft_update: z.object({
+          available: z.boolean(),
+          requires_uidplus: z.literal(true),
+          uidplus_supported: z.boolean(),
+          strategy: z.literal('append_verify_then_uid_expunge'),
+          preserves_previous_on_failure: z.literal(true),
+        }),
         limits: z.object({
           default_message_limit: z.number().int(),
           max_inline_attachment_bytes: z.number().int(),
           allowed_attachment_types: z.array(z.string()),
+          max_draft_attachments: z.number().int(),
+          max_draft_attachment_bytes: z.number().int(),
+          max_draft_total_attachment_bytes: z.number().int(),
         }),
       }),
     },
     async () =>
       run(async () => {
-        const { capabilities, permanentFlags } = await client.withMailbox(
-          undefined,
-          true,
-          async (connection) => ({
+        const { capabilities, permanentFlags, uidplusSupported } =
+          await client.withMailbox(undefined, true, async (connection) => ({
             capabilities: serverWords([...connection.capabilities.keys()]),
             permanentFlags:
               connection.mailbox === false
                 ? []
                 : serverWords([...connection.mailbox.permanentFlags]),
-          })
-        );
+            uidplusSupported: [...connection.capabilities.entries()].some(
+              ([k, v]) => k.toUpperCase() === 'UIDPLUS' && v !== false
+            ),
+          }));
+        let trashMailbox: string | undefined;
+        try {
+          const listing = await client.listMailboxes();
+          trashMailbox =
+            listing.mailboxes.find((box) => box.specialUse === '\\Trash')
+              ?.path;
+        } catch {
+          trashMailbox = undefined;
+        }
+        const draftLimits = getDraftAttachmentLimits(config);
+        const buildInfo = getBuildInfo();
+        const draftSources = [
+          'temp_file',
+          'base64',
+          ...(config.imap.downloadDir !== undefined ? ['download_dir'] : []),
+        ];
         return jsonResult({
+          server_version: buildInfo.version,
+          build_commit: buildInfo.commit,
+          sdk_version: buildInfo.sdkVersion,
+          confirmation: {
+            elicitation_enabled: config.elicitation,
+            effective_mode: config.elicitation
+              ? ('elicitation_with_token_fallback' as const)
+              : ('two_step_token' as const),
+            token_ttl_seconds: 300,
+            persistent_store: true as const,
+            batch_operations_supported: !config.readOnly,
+          },
           host: config.imap.host,
           port: config.imap.port,
           tls: config.imap.tls,
@@ -317,10 +530,41 @@ export function registerReadTools(
             max_entries: archiveLimitsOf(config).maxEntries,
             max_compression_ratio: archiveLimitsOf(config).maxCompressionRatio,
           },
+          selective_permanent_delete: {
+            available: !config.readOnly && uidplusSupported,
+            requires_uidplus: true as const,
+            uidplus_supported: uidplusSupported,
+            default_permanent: false as const,
+            ...(trashMailbox !== undefined ? { trash_mailbox: trashMailbox } : {}),
+            confirmation_required: true as const,
+            confirmation_ttl_seconds: 300,
+            max_uids_per_call: MAX_LIMIT,
+          },
+          draft_attachments: {
+            available: !config.readOnly,
+            supported_sources: draftSources,
+            arbitrary_server_paths_allowed: false as const,
+            arbitrary_external_urls_allowed: false as const,
+            max_attachments: draftLimits.maxAttachments,
+            max_attachment_bytes: draftLimits.maxAttachmentBytes,
+            max_total_attachment_bytes: draftLimits.maxTotalAttachmentBytes,
+            allowed_mime_types: draftLimits.allowedTypes,
+          },
+          draft_update: {
+            available: !config.readOnly && uidplusSupported,
+            requires_uidplus: true as const,
+            uidplus_supported: uidplusSupported,
+            strategy: 'append_verify_then_uid_expunge' as const,
+            preserves_previous_on_failure: true as const,
+          },
           limits: {
             default_message_limit: config.imap.maxMessages,
             max_inline_attachment_bytes: config.imap.maxAttachmentBytes,
             allowed_attachment_types: config.imap.allowedAttachmentTypes,
+            max_draft_attachments: draftLimits.maxAttachments,
+            max_draft_attachment_bytes: draftLimits.maxAttachmentBytes,
+            max_draft_total_attachment_bytes:
+              draftLimits.maxTotalAttachmentBytes,
           },
         });
       })
@@ -837,7 +1081,18 @@ export function registerReadTools(
           .describe(
             'How the content came back on "returned". "extracted_text" means this server read the text out of a binary document.'
           ),
-        data: z.string().optional().describe('Only for a base64 attachment.'),
+        data: z
+          .string()
+          .optional()
+          .describe('Base64-encoded bytes for inline binary or image attachments.'),
+        original_preserved: z
+          .boolean()
+          .optional()
+          .describe('True when the returned or materialized bytes match the original attachment unchanged.'),
+        resized: z
+          .boolean()
+          .optional()
+          .describe('Whether the image was resized or transcoded for preview.'),
         body: z
           .string()
           .optional()
@@ -1862,19 +2117,84 @@ async function fetchAttachment(
 
   if (candidate.contentType.startsWith('image/')) {
     const encoded = buffer.toString('base64');
-    // The same budget the generic branch below applies, for the same reason.
-    // An image part is base64 in the transport exactly like any other binary,
-    // and nothing about `image/png` in the declaration makes 1.4 MB of it fit
-    // in a 200 000-character result. This branch simply came first and was
-    // never given the check.
+    const sha256 = createHash('sha256').update(buffer).digest('hex');
+    const hasHttpDownload = Boolean(
+      config.publicBaseUrl || getRequestContext()?.baseUrl
+    );
+
     if (encoded.length > MAX_INLINE_BASE64_CHARS) {
+      // For large images over HTTP, safely materialize in temp-store and return
+      // a verified authenticated download_url instead of failing or omitting bytes.
+      if (hasHttpDownload) {
+        const staged = await materializeTempFile({
+          bytes: buffer,
+          filename: candidate.filename,
+          mimeType: verdict.detectedType ?? candidate.contentType,
+          ttlSeconds: config.imap.tempTtlSeconds ?? DEFAULT_TEMP_TTL_SECONDS,
+          publicBaseUrl: config.publicBaseUrl,
+          tempDir: config.imap.tempDir,
+        });
+        audit('stage_attachment', {
+          mailbox: targetMailbox,
+          uid,
+          part: candidate.partId,
+          sha256: staged.sha256,
+          bytes: staged.bytes,
+          outcome: 'ok',
+        });
+        return untrustedResult({
+          action: 'materialized',
+          uid,
+          mailbox: targetMailbox,
+          part_id: candidate.partId,
+          filename: candidate.filename,
+          content_type: candidate.contentType,
+          detected_type: verdict.detectedType ?? null,
+          bytes: staged.bytes,
+          sha256: staged.sha256,
+          temp_path: staged.tempPath,
+          download_url: staged.downloadUrl ?? null,
+          expires_at: staged.expiresAt,
+          original_preserved: true,
+          resized: false,
+          notes,
+          note:
+            'Image exceeds inline base64 budget; original file was safely materialized in an isolated temporary directory with automatic TTL cleanup. Retrieve it via download_url.',
+        });
+      }
       return errorResult(
         oversizedInline(prefix, encoded.length, uid, candidate, config)
       );
     }
+
+    // Also stage a temporary authenticated download URL when running over HTTP
+    // so clients that strip binary blocks or prefer HTTP retrieval can always
+    // access the original bytes alongside the multimodal image block and base64.
+    let downloadUrl: string | undefined;
+    let expiresAt: string | undefined;
+    if (hasHttpDownload) {
+      const staged = await materializeTempFile({
+        bytes: buffer,
+        filename: candidate.filename,
+        mimeType: verdict.detectedType ?? candidate.contentType,
+        ttlSeconds: config.imap.tempTtlSeconds ?? DEFAULT_TEMP_TTL_SECONDS,
+        publicBaseUrl: config.publicBaseUrl,
+        tempDir: config.imap.tempDir,
+      });
+      downloadUrl = staged.downloadUrl;
+      expiresAt = staged.expiresAt;
+    }
+
+    const textParts = [
+      `${prefix}\n\n${UNTRUSTED_IMAGE_WARNING}`,
+      ...(downloadUrl
+        ? [`Temporary authenticated download URL (expires ${expiresAt}): ${downloadUrl}`]
+        : []),
+    ];
+
     return {
       content: [
-        { type: 'text', text: `${prefix}\n\n${UNTRUSTED_IMAGE_WARNING}` },
+        { type: 'text', text: textParts.join('\n') },
         {
           // The declared type from the body structure, which passed the
           // allowlist — not meta.contentType, which nothing has checked.
@@ -1883,20 +2203,27 @@ async function fetchAttachment(
           mimeType: candidate.contentType,
         },
       ],
-      // The bytes stay in `content`, where a client renders them. Repeating
-      // the base64 here would double the largest payload this server returns,
-      // for a copy nothing would read.
+      // Include both the multimodal `content` image block AND base64 `data`
+      // (plus temporary authenticated `download_url` in HTTP mode) in
+      // `structuredContent` so structuredContent-first MCP clients never lose
+      // access to the image bytes.
       structuredContent: {
         untrusted: true as const,
         source: 'imap' as const,
         action: 'returned' as const,
         uid,
+        mailbox: targetMailbox,
         part_id: candidate.partId,
         filename: candidate.filename,
         content_type: candidate.contentType,
         detected_type: verdict.detectedType ?? null,
         bytes: buffer.length,
+        sha256,
         encoding: 'image' as const,
+        data: encoded,
+        original_preserved: true,
+        resized: false,
+        ...(downloadUrl ? { download_url: downloadUrl, expires_at: expiresAt } : {}),
         notes,
       },
     };

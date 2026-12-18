@@ -314,15 +314,60 @@ function hintFor(error: MailError): string {
       );
     case 'OVERQUOTA':
       return '\nHint: the account is over its storage quota; writes are refused until it is under again.';
+    case 'UIDVALIDITY_CHANGED':
+      return (
+        '\nHint: the mailbox UIDVALIDITY changed since the operation was prepared. ' +
+        'No messages were modified — call list_messages again to obtain current UIDs before retrying.'
+      );
     case 'ETIMEDOUT':
     case 'ECONNREFUSED':
+    case 'ECONNRESET':
+    case 'EPIPE':
+    case 'EHOSTUNREACH':
+    case 'ENETUNREACH':
       return (
-        '\nHint: could not reach the IMAP server. Check IMAP_HOST, IMAP_PORT ' +
-        'and IMAP_TLS — implicit TLS is port 993, STARTTLS and cleartext are 143.'
+        '\nHint: could not reach the IMAP server (infrastructure/network fault, not an invalid argument). ' +
+        'Check IMAP_HOST, IMAP_PORT and IMAP_TLS — implicit TLS is port 993, STARTTLS and cleartext are 143 — ' +
+        'or call diagnose_imap_connection to test DNS, TCP, TLS and IMAP independently.'
       );
     default:
+      if (error.details.category === 'tls') {
+        return (
+          '\nHint: TLS negotiation failed with the IMAP server. Call diagnose_imap_connection ' +
+          'to inspect certificate chain, SNI and validity.'
+        );
+      }
+      if (error.details.category === 'dns') {
+        return (
+          '\nHint: DNS resolution failed for IMAP_HOST. Call diagnose_imap_connection ' +
+          'to verify DNS records from the MCP runtime environment.'
+        );
+      }
       return '';
   }
+}
+
+function structuredErrorPayload(error: MailError): Record<string, unknown> {
+  const d = error.details;
+  const errorType =
+    d.category === 'approval'
+      ? 'APPROVAL_ERROR'
+      : d.category === 'backoff'
+        ? 'BACKOFF_ACTIVE'
+        : 'IMAP_OPERATIONAL_ERROR';
+  return {
+    error_type: errorType,
+    category: d.category,
+    code: d.code ?? null,
+    stage: d.stage,
+    transient: d.transient,
+    ...(d.lastAttemptAt !== undefined ? { last_attempt_at: d.lastAttemptAt } : {}),
+    ...(d.nextAttemptAt !== undefined ? { next_attempt_at: d.nextAttemptAt } : {}),
+    ...(d.retryAfterMs !== undefined ? { retry_after_ms: d.retryAfterMs } : {}),
+    mailbox_mutated: d.mailboxMutated,
+    ...(d.mutationState !== undefined ? { mutation_state: d.mutationState } : {}),
+    ...(d.context !== undefined ? { details: d.context } : {}),
+  };
 }
 
 /**
@@ -347,13 +392,14 @@ export async function run(
     }
     if (error instanceof MailError) {
       const body = sanitizeErrorBody(error.responseText);
+      const structured = structuredErrorPayload(error);
       // Labelled as the server's words: the response text is chosen by the
       // mail server, and an unlabelled line after this server's own message
       // reads as a continuation of it. The message itself is the library's,
       // and the library quotes what it saw — a TLS failure names the
       // certificate's subject names, which the other end chose.
       return errorResult(
-        `${errorText(error.message)}${body === '' ? '' : `\nThe mail server said: ${body}`}${hintFor(error)}`
+        `${errorText(error.message)}${body === '' ? '' : `\nThe mail server said: ${body}`}${hintFor(error)}\n\nError details: ${JSON.stringify(structured)}`
       );
     }
     const message = error instanceof Error ? error.message : String(error);

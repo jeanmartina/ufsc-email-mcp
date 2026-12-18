@@ -12,6 +12,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
      last in the file so the link definitions come along. -->
 <!-- #region changelog -->
 
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- **Structured Approval Layer (`src/approval.ts`)**: Replaced opaque boolean decline handling with explicit, structured classification across all guarded write tools (`move_messages`, `delete_messages`, `manage_mailbox`, `batch_mailbox_operations`), separating:
+  - `approved_elicitation` and `approved_token`;
+  - `declined_explicit` (`APPROVAL_DECLINED`);
+  - `cancelled` (`APPROVAL_CANCELLED`);
+  - `elicitation_timeout` (`ELICITATION_TIMEOUT`);
+  - `elicitation_unsupported`;
+  - `transport_error` (`APPROVAL_TRANSPORT_ERROR`);
+  - `token_expired` (`CONFIRM_TOKEN_EXPIRED`), `token_replayed` (`CONFIRM_TOKEN_REPLAYED`), `token_arguments_mismatch` (`CONFIRM_TOKEN_MISMATCH`), and `token_invalid` (`CONFIRM_TOKEN_INVALID`).
+- **Consolidated Heterogeneous Batch Operations (`batch_mailbox_operations`)**: Prepare and execute moves across multiple folders, spam recovery to `INBOX`, moves to `\Trash`, selective `UIDPLUS` permanent deletes, draft removals, and read/unread updates under a single immutable SHA-256 `manifest_hash` and a single-use 5-minute `confirm_token`, with per-mailbox `UIDVALIDITY` checks and direct IMAP verification.
+- **Service-scoped `IMAP_ELICITATION` override**: Supports `IMAP_ELICITATION=false` (or `ELICITATION=false` on the Email UFSC container) for automated ChatGPT profiles without affecting other MCP servers, while keeping `ELICITATION=true` as the safe default.
+- **Runtime diagnostic metadata (`src/version.ts`, `get_server_info`, HTTP `/`)**: Exposes `server_version`, `build_commit`, `sdk_version`, and `confirmation` (`elicitation_enabled`, `effective_mode`, `token_ttl_seconds`, `persistent_store`, `batch_operations_supported`).
+
+### Changed
+
+- Upgraded `@modelcontextprotocol/server` to `2.5.0` and unified production (`v0.8.0`) with `main`.
+- `PersistentConfirmationStore` now defaults to `${MCP_STATE_DIR}/confirmations` when `MCP_STATE_DIR` is set, preserves expired/spent tombstones for accurate error reporting, and binds move tokens to the authenticated account.
+
+### Fixed
+
+- Fixed intermittent false `"imap-mcp: the user declined. Nothing was moved."` / `"Nothing was changed."` errors when ChatGPT (`Allow all actions` or post-handoff sessions) cancelled, dismissed, timed out, or returned incomplete payloads to MCP elicitation prompts.
+
+## [0.8.0] - 2026-12-09
+
+### Added
+
+- `delete_messages` now defaults to `permanent=false` (dynamically resolving `\Trash`) and supports selective permanent deletion (`permanent=true`) strictly via `UIDPLUS` (`UID STORE \Deleted` + `UID EXPUNGE`), with `UIDVALIDITY` checks, two-phase 5-minute single-use confirmation bound to account/mailbox/UIDVALIDITY/UIDs/mode, non-destructive preview, and post-operation IMAP verification per UID.
+- `save_draft` now supports optional validated attachments from authorized MCP temp tokens, client-supplied base64, or configured `IMAP_DOWNLOAD_DIR` basenames, building RFC 2046 `multipart/mixed` messages while preserving `In-Reply-To` and `References`, verifying stored attachments on IMAP, and returning `uid` and `uid_validity`.
+- New `update_draft` tool for safe replacement of existing IMAP drafts (`APPEND` + post-APPEND verification + selective `UID EXPUNGE` of the previous draft UID), preserving the previous draft on any failure.
+- `get_server_info` now explicitly reports `selective_permanent_delete`, `draft_attachments`, `draft_update`, and draft attachment limits while keeping `can_send_mail: false`.
+
+
 ## [0.5.0] - 2026-09-07
 
 ### Added

@@ -72,6 +72,12 @@ export interface ImapConfig {
   tempTtlSeconds?: number | undefined;
   /** Optional base directory for isolated temporary files (IMAP_TEMP_DIR). */
   tempDir?: string | undefined;
+  /** Maximum number of attachments in a single draft (IMAP_MAX_DRAFT_ATTACHMENTS). */
+  maxDraftAttachments?: number | undefined;
+  /** Maximum bytes of a single draft attachment (IMAP_MAX_DRAFT_ATTACHMENT_BYTES). */
+  maxDraftAttachmentBytes?: number | undefined;
+  /** Maximum combined bytes of all attachments in a draft (IMAP_MAX_DRAFT_TOTAL_ATTACHMENT_BYTES). */
+  maxDraftTotalAttachmentBytes?: number | undefined;
 }
 
 export interface Config {
@@ -167,6 +173,15 @@ const MAX_MAX_COMPRESSION_RATIO = 10_000;
 
 export const DEFAULT_TEMP_TTL_SECONDS = 1800;
 const MAX_TEMP_TTL_SECONDS = 86_400;
+
+export const DEFAULT_MAX_DRAFT_ATTACHMENTS = 10;
+const MAX_MAX_DRAFT_ATTACHMENTS = 50;
+
+export const DEFAULT_MAX_DRAFT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_MAX_DRAFT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+export const DEFAULT_MAX_DRAFT_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const MAX_MAX_DRAFT_TOTAL_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 const DEFAULT_SEEN_KEYWORD = 'AiSeen';
 /** A hostname is at most 253 characters; an IPv6 literal far fewer. */
 const MAX_HOST_LENGTH = 253;
@@ -227,7 +242,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // After the password delete, deliberately: this one can exit the process, and
   // an exit above the delete would leave the password in the environment for
   // whatever runs next.
-  const elicitation = parseElicitation(env.ELICITATION);
+  // Service-scoped IMAP_ELICITATION overrides process-wide ELICITATION when set,
+  // allowing Email UFSC to run an automation confirmation profile independently
+  // of any other MCP servers sharing an environment.
+  const elicitation = parseElicitation(env.IMAP_ELICITATION ?? env.ELICITATION);
 
   if (host !== undefined) assertSafeHost(host, 'IMAP_HOST');
   // A user name is written into a LOGIN command and into the From header of
@@ -321,6 +339,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         MAX_TEMP_TTL_SECONDS
       ),
       tempDir: parseOptionalDir(env.IMAP_TEMP_DIR, 'IMAP_TEMP_DIR'),
+      maxDraftAttachments: parseCount(
+        env.IMAP_MAX_DRAFT_ATTACHMENTS,
+        DEFAULT_MAX_DRAFT_ATTACHMENTS,
+        'IMAP_MAX_DRAFT_ATTACHMENTS',
+        MAX_MAX_DRAFT_ATTACHMENTS
+      ),
+      maxDraftAttachmentBytes: parseCount(
+        env.IMAP_MAX_DRAFT_ATTACHMENT_BYTES,
+        DEFAULT_MAX_DRAFT_ATTACHMENT_BYTES,
+        'IMAP_MAX_DRAFT_ATTACHMENT_BYTES',
+        MAX_MAX_DRAFT_ATTACHMENT_BYTES
+      ),
+      maxDraftTotalAttachmentBytes: parseCount(
+        env.IMAP_MAX_DRAFT_TOTAL_ATTACHMENT_BYTES,
+        DEFAULT_MAX_DRAFT_TOTAL_ATTACHMENT_BYTES,
+        'IMAP_MAX_DRAFT_TOTAL_ATTACHMENT_BYTES',
+        MAX_MAX_DRAFT_TOTAL_ATTACHMENT_BYTES
+      ),
     },
     // Defaults to true, unlike the rest of the family — see the field comment.
     readOnly: env.IMAP_READ_ONLY !== 'false',

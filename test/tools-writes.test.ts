@@ -328,14 +328,18 @@ describe('move_messages', () => {
 describe('delete_messages', () => {
   it('asks for confirmation, then expunges', async () => {
     const harness = await connect({ config: writeConfig });
-    const first = await call(harness.client, 'delete_messages', { uids: [2] });
-    expect(textOf(first)).toContain('expunged, not moved to Trash');
+    const first = await call(harness.client, 'delete_messages', {
+      uids: [2],
+      permanent: true,
+    });
+    expect(textOf(first)).toContain('permanently expunged');
     expect(
       harness.imap.calls.some((entry) => entry.name === 'messageDelete')
     ).toBe(false);
 
     const second = await call(harness.client, 'delete_messages', {
       uids: [2],
+      permanent: true,
       confirm_token: tokenOf(first),
     });
     expect(jsonOf(second)).toMatchObject({ action: 'deleted' });

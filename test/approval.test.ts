@@ -28,6 +28,7 @@ describe('delete_messages with elicitation', () => {
     });
     const result = await call(harness.client, 'delete_messages', {
       uids: [2],
+      permanent: true,
     });
     expect(harness.prompts).toHaveLength(1);
     expect(jsonOf(result)).toMatchObject({ action: 'deleted' });
@@ -45,6 +46,7 @@ describe('delete_messages with elicitation', () => {
     });
     const result = await call(harness.client, 'delete_messages', {
       uids: [2],
+      permanent: true,
     });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('declined');
@@ -61,7 +63,7 @@ describe('delete_messages with elicitation', () => {
       elicit: 'cancel',
     });
     expect(
-      (await call(harness.client, 'delete_messages', { uids: [2] })).isError
+      (await call(harness.client, 'delete_messages', { uids: [2], permanent: true })).isError
     ).toBe(true);
     expect(
       harness.imap.calls.some((entry) => entry.name === 'messageDelete')
@@ -81,6 +83,7 @@ describe('delete_messages with elicitation', () => {
     });
     const result = await call(harness.client, 'delete_messages', {
       uids: [2],
+      permanent: true,
     });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('dialog unavailable');
@@ -99,7 +102,7 @@ describe('delete_messages with elicitation', () => {
       elicit: 'decline',
     });
     expect(
-      textOf(await call(harness.client, 'delete_messages', { uids: [2] }))
+      textOf(await call(harness.client, 'delete_messages', { uids: [2], permanent: true }))
     ).not.toContain('confirm_token');
     await harness.close();
   });
@@ -115,7 +118,7 @@ describe('delete_messages with elicitation', () => {
       ],
       elicit: 'accept',
     });
-    await call(harness.client, 'delete_messages', { uids: [1] });
+    await call(harness.client, 'delete_messages', { uids: [1], permanent: true });
     const prompt = harness.prompts[0] ?? '';
     expect(prompt).toContain('1 message(s)');
     expect(prompt).toContain('INBOX');
@@ -130,13 +133,14 @@ describe('fallback where the client cannot ask', () => {
       config: writeConfig,
       mailboxes: mailboxes(),
     });
-    const first = await call(harness.client, 'delete_messages', { uids: [2] });
+    const first = await call(harness.client, 'delete_messages', { uids: [2], permanent: true });
     expect(textOf(first)).toContain('confirm_token');
     // And it says so, rather than implying a human approved anything.
     expect(textOf(first)).toContain('cannot ask the user directly');
 
     const second = await call(harness.client, 'delete_messages', {
       uids: [2],
+      permanent: true,
       confirm_token: tokenOf(first),
     });
     expect(jsonOf(second)).toMatchObject({ action: 'deleted' });
@@ -148,9 +152,10 @@ describe('fallback where the client cannot ask', () => {
       config: writeConfig,
       mailboxes: mailboxes(),
     });
-    const first = await call(harness.client, 'delete_messages', { uids: [2] });
+    const first = await call(harness.client, 'delete_messages', { uids: [2], permanent: true });
     const result = await call(harness.client, 'delete_messages', {
       uids: [2, 3],
+      permanent: true,
       confirm_token: tokenOf(first),
     });
     // A token that does not match these arguments is refused with the
@@ -344,7 +349,7 @@ describe('audit log', () => {
       ],
       elicit: 'accept',
     });
-    await call(harness.client, 'delete_messages', { uids: [2] });
+    await call(harness.client, 'delete_messages', { uids: [2], permanent: true });
     await harness.close();
     spy.mockRestore();
 
@@ -372,7 +377,7 @@ describe('audit log', () => {
       mailboxes: [{ path: 'INBOX', messages: uids.map((uid) => message(uid)) }],
       elicit: 'accept',
     });
-    await call(harness.client, 'delete_messages', { uids });
+    await call(harness.client, 'delete_messages', { uids, permanent: true });
     await harness.close();
     spy.mockRestore();
 
@@ -429,7 +434,7 @@ describe('delete_messages on the 2026-07-28 revision', () => {
       config: writeConfig,
       mailboxes: mailboxes(),
     });
-    const asked = await harness.del({ uids: [2] });
+    const asked = await harness.del({ uids: [2], permanent: true });
     expect(asked.resultType).toBe('input_required');
     expect(asked.requestState).toBeTruthy();
     expect(asked.inputRequests?.confirm?.params.message).toContain(
@@ -438,7 +443,7 @@ describe('delete_messages on the 2026-07-28 revision', () => {
     expect(deleted(harness)).toBe(false);
 
     const done = await harness.del(
-      { uids: [2] },
+      { uids: [2], permanent: true },
       { inputResponses: accepted, requestState: asked.requestState }
     );
     expect(done.resultType).not.toBe('input_required');
@@ -451,9 +456,9 @@ describe('delete_messages on the 2026-07-28 revision', () => {
       config: writeConfig,
       mailboxes: mailboxes(),
     });
-    const asked = await harness.del({ uids: [2] });
+    const asked = await harness.del({ uids: [2], permanent: true });
     const done = await harness.del(
-      { uids: [2] },
+      { uids: [2], permanent: true },
       {
         inputResponses: {
           confirm: { action: 'accept', content: { confirm: false } },
@@ -474,9 +479,9 @@ describe('delete_messages on the 2026-07-28 revision', () => {
       config: writeConfig,
       mailboxes: mailboxes(),
     });
-    await harness.del({ uids: [2] });
+    await harness.del({ uids: [2], permanent: true });
     const again = await harness.del(
-      { uids: [2] },
+      { uids: [2], permanent: true },
       { inputResponses: accepted }
     );
     expect(again.resultType).toBe('input_required');
@@ -489,9 +494,9 @@ describe('delete_messages on the 2026-07-28 revision', () => {
       config: writeConfig,
       mailboxes: mailboxes(),
     });
-    const asked = await harness.del({ uids: [2] });
+    const asked = await harness.del({ uids: [2], permanent: true });
     const again = await harness.del(
-      { uids: [2] },
+      { uids: [2], permanent: true },
       {
         inputResponses: accepted,
         requestState: `${asked.requestState?.slice(0, -4)}AAAA`,
@@ -509,9 +514,9 @@ describe('delete_messages on the 2026-07-28 revision', () => {
       config: writeConfig,
       mailboxes: mailboxes(),
     });
-    const asked = await harness.del({ uids: [2] });
+    const asked = await harness.del({ uids: [2], permanent: true });
     const again = await harness.del(
-      { uids: [3] },
+      { uids: [3], permanent: true },
       { inputResponses: accepted, requestState: asked.requestState }
     );
     expect(again.resultType).toBe('input_required');

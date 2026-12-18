@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { loadConfig } from './dist/config.js';
 import { createServer } from './dist/server.js';
+import { ImapClient } from './dist/imap.js';
 import { PersistentConfirmationStore } from './dist/confirmation-store.js';
-import { createApproval } from 'mcp-approval';
+import { createStructuredApproval } from './dist/approval.js';
+import { getBuildInfo } from './dist/version.js';
 import {
   cleanupAllTempFiles,
   resolveTempDownload,
@@ -53,23 +55,29 @@ if (config.readOnly) {
 }
 
 const sharedConfirmations = new PersistentConfirmationStore();
+const sharedImapClient = new ImapClient(config);
 const approvalKey = crypto
   .createHash('sha256')
   .update(
     process.env.MCP_AUTH_TOKEN ||
-      config.password ||
+      config.imap.password ||
       'ufsc-imap-mcp-stable-approval-key'
   )
   .digest();
-const sharedApproval = createApproval({
+const sharedApproval = createStructuredApproval({
   server: 'imap-mcp',
   elicitation: config.elicitation,
   key: approvalKey,
 });
+const buildInfo = getBuildInfo();
+const effectiveConfirmationMode = config.elicitation
+  ? 'elicitation_with_token_fallback'
+  : 'two_step_token';
 
 const handler = createMcpHandler(
   () =>
     createServer(config, {
+      imapClient: sharedImapClient,
       confirmations: sharedConfirmations,
       approval: sharedApproval,
     }),
@@ -191,7 +199,17 @@ const server = http.createServer(async (req, res) => {
     !req.headers.accept?.includes('text/event-stream')
   ) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'healthy', service: 'ufsc-imap-mcp' }));
+    res.end(
+      JSON.stringify({
+        status: 'healthy',
+        service: 'ufsc-imap-mcp',
+        version: buildInfo.version,
+        commit: buildInfo.commit,
+        sdk_version: buildInfo.sdkVersion,
+        elicitation: config.elicitation,
+        confirmation_mode: effectiveConfirmationMode,
+      })
+    );
     return;
   }
 
@@ -285,7 +303,12 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`UFSC IMAP MCP HTTP Server listening on ${HOST}:${PORT}`);
+  console.log(
+    `UFSC IMAP MCP HTTP Server v${buildInfo.version} (${buildInfo.commit}, sdk=${buildInfo.sdkVersion}) listening on ${HOST}:${PORT}`
+  );
+  console.log(
+    `Confirmation mode: ${effectiveConfirmationMode} (ELICITATION=${config.elicitation})`
+  );
   if (AUTH_TOKEN) {
     console.log('Bearer authentication enabled');
   }
@@ -294,6 +317,7 @@ server.listen(PORT, HOST, () => {
 const shutdown = async () => {
   console.log('Shutting down UFSC IMAP MCP server...');
   server.close(async () => {
+    await sharedImapClient.close();
     await cleanupAllTempFiles();
     await handler.close();
     process.exit(0);

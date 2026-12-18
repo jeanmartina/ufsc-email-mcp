@@ -20,6 +20,7 @@ import { MAX_BODY_CHARS } from '../src/analyze.js';
 import { expectPortableToolSchemas } from 'mcp-integration-harness';
 
 const READ_TOOLS = [
+  'diagnose_imap_connection',
   'get_attachments',
   'get_message',
   'get_server_info',
@@ -30,12 +31,14 @@ const READ_TOOLS = [
   'read_archive_entry',
 ];
 const WRITE_TOOLS = [
+  'batch_mailbox_operations',
   'delete_messages',
   'manage_mailbox',
   'mark_messages_read',
   'move_messages',
   'save_draft',
   'set_message_flags',
+  'update_draft',
 ];
 
 describe('tool registration', () => {
@@ -53,10 +56,10 @@ describe('tool registration', () => {
     await harness.close();
   });
 
-  it('registers 14 tools when writing is enabled, and never a sending one', async () => {
+  it('registers 17 tools when writing is enabled, and never a sending one', async () => {
     const harness = await connect({ config: { readOnly: false } });
     const names = await toolNames(harness.client);
-    expect(names).toHaveLength(14);
+    expect(names).toHaveLength(17);
     // The load-bearing property of this server: it has no way to send mail, so
     // an injected instruction has nothing here to exfiltrate through.
     expect(names.join(' ')).not.toMatch(
@@ -158,13 +161,16 @@ describe('tool registration', () => {
     // list the mail server states about itself; the write tools report what
     // this server just did, with the uids it was given.
     expect(plainTools).toEqual([
+      'batch_mailbox_operations',
       'delete_messages',
+      'diagnose_imap_connection',
       'get_server_info',
       'manage_mailbox',
       'mark_messages_read',
       'move_messages',
       'save_draft',
       'set_message_flags',
+      'update_draft',
     ]);
     await harness.close();
   });

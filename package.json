@@ -1,6 +1,6 @@
 {
   "name": "ufsc-email-mcp",
-  "version": "0.6.1",
+  "version": "0.9.0",
   "mcpName": "io.github.ni-c/imap-mcp",
   "description": "MCP server para e-mail institucional da UFSC (IMAP) com marcacao de leitura, movimentacao e suporte a Streamable HTTP",
   "keywords": [
@@ -40,7 +40,7 @@
   "scripts": {
     "prepublishOnly": "npm run lint && npm run typecheck && npm run build && npm test",
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build": "tsc",
+    "build": "tsc && node -e \"const fs=require('node:fs'),cp=require('node:child_process');let commit=process.env.BUILD_COMMIT||'';if(!commit){try{commit=cp.execSync('git rev-parse --short HEAD',{stdio:['ignore','pipe','ignore']}).toString().trim();}catch{commit='unknown';}}fs.writeFileSync('dist/build-info.json',JSON.stringify({commit,builtAt:new Date().toISOString()},null,2)+'\\n');\"",
     "typecheck": "tsc --project tsconfig.test.json",
     "watch": "tsc --watch",
     "lint": "oxlint --deny-warnings && prettier --check .",

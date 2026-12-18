@@ -12,6 +12,7 @@ import type { Config } from '../src/config.js';
 import { DEFAULT_ATTACHMENT_TYPES } from '../src/config.js';
 import type { ChildLimits } from '../src/extract/index.js';
 import { createServer } from '../src/server.js';
+import type { ImapClient } from '../src/imap.js';
 import { FakeImap, message, type FakeMailbox } from './fake-imap.js';
 
 export function testConfig(overrides: Partial<Config> = {}): Config {
@@ -90,6 +91,8 @@ export async function connect(
   options: {
     config?: Partial<Config>;
     mailboxes?: FakeMailbox[];
+    imap?: FakeImap;
+    imapClient?: ImapClient;
     /** Omitted means the client does not support elicitation at all. */
     elicit?: ElicitBehaviour;
     extractLimits?: ChildLimits;
@@ -97,12 +100,15 @@ export async function connect(
     approval?: Approver;
   } = {}
 ): Promise<Harness> {
-  const imap = new FakeImap(options.mailboxes ?? defaultMailboxes());
+  const imap =
+    options.imap ?? new FakeImap(options.mailboxes ?? defaultMailboxes());
   const config = testConfig(options.config ?? {});
   const prompts: string[] = [];
 
   const server = createServer(config, {
-    imapFactory: () => imap,
+    ...(options.imapClient !== undefined
+      ? { imapClient: options.imapClient }
+      : { imapFactory: () => imap }),
     ...(options.extractLimits !== undefined
       ? { extractLimits: options.extractLimits }
       : {}),

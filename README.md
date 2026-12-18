@@ -154,11 +154,29 @@ No seu arquivo `claude_desktop_config.json` (geralmente em `~/.config/Claude/cla
 
 ## 🤖 Conectando com o ChatGPT
 
-Para conectar este MCP ao ChatGPT (via Custom GPT ou interface com suporte a MCP Streamable HTTP):
+Para conectar este MCP ao ChatGPT (via Custom GPT ou conector MCP Streamable HTTP):
 
 1. **URL do Servidor:** `https://seu-dominio-ou-ip/mcp`
 2. **Tipo de Autenticação:** `Bearer Token`
 3. **Token:** O mesmo valor configurado em `MCP_AUTH_TOKEN`.
+
+### Configuração recomendada para automação no ChatGPT (`Allow all actions`)
+
+Por padrão seguro, o servidor inicia com `ELICITATION=true` (solicitando janela interativa de aprovação MCP quando o cliente anuncia suporte a *elicitation*). Em conectores automatizados como o ChatGPT configurado com **`Allow all actions`** (especialmente após retomada/handoff de conversa), solicitações de *elicitation* podem ser canceladas ou encerradas pelo cliente antes de resposta humana.
+
+Para executar lotes autorizados pelo usuário na conversa sem janelas extras por operação — preservando integralmente tokens de uso único, `UIDVALIDITY`, proteção contra replay e verificação no IMAP — configure **exclusivamente no serviço Email UFSC**:
+
+```env
+IMAP_READ_ONLY=false
+ELICITATION=false
+# (ou IMAP_ELICITATION=false quando variáveis de ambiente forem compartilhadas)
+IMAP_ALLOW_TOOLS=get_server_info,list_mailboxes,list_messages,get_message,get_attachments,list_archive_entries,read_archive_entry,move_messages,save_draft,mark_messages_read,diagnose_imap_connection,delete_messages,update_draft,batch_mailbox_operations
+```
+
+Nesse perfil:
+- O servidor opera no modo `two_step_token` (confirmável em `get_server_info` e no endpoint HTTP `GET /`).
+- O agente pode consolidar operações heterogêneas em uma única chamada preparada e confirmada via **`batch_mailbox_operations`** (com `manifest_hash` SHA-256 imutável + `confirm_token` de uso único de 5 minutos).
+- Recusas explícitas continuam bloqueando a operação e **nunca** são convertidas em aprovação automática; falhas de transporte, cancelamentos e timeouts são reportados separadamente de recusas explícitas.
 
 ---
 
